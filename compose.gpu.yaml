@@ -1,0 +1,11 @@
+# Added automatically by ./scripts/stt.sh when USE_GPU=true in .env.
+# Needs the NVIDIA driver and the NVIDIA Container Toolkit on the server.
+services:
+  speaches:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -1,0 +1,12 @@
+.env
+stt.env
+*.env.bak
+.env.*.bak
+__pycache__/
+.venv/
+transcripts/
+*.wav
+*.m4a
+*.mp3
+.DS_Store
+!scripts/warmup.wav

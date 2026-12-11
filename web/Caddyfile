@@ -1,0 +1,52 @@
+# Front door for the speech-to-text service (one port):
+#   /                 the one-button transcribe page (web/site/index.html)
+#   /api/transcribe   used by that page; the server adds the API key
+#   /v1/*, /health    the OpenAI-compatible API for apps and scripts (they send their own key)
+#
+# Who needs a password:
+#   - Through the SSH tunnel / on the server itself: nobody (no Cloudflare headers).
+#   - Through Cloudflare (quick tunnel or named tunnel): the page and /api/transcribe need
+#     the username/password set with `./scripts/stt.sh set-password`. With no password set,
+#     compose.yaml passes a hash of a random, discarded password, so nobody gets in.
+#   - Exception: with a named tunnel protected by Cloudflare Access, set
+#     TRUST_CLOUDFLARE_ACCESS=true and visitors who passed the Access email login skip the password.
+{
+	admin off
+}
+
+(app) {
+	handle /api/transcribe {
+		request_body {
+			max_size 200MB
+		}
+		rewrite * /v1/audio/transcriptions
+		reverse_proxy speaches:8000 {
+			header_up Authorization "Bearer {$API_KEY}"
+		}
+	}
+
+	handle /v1/* {
+		reverse_proxy speaches:8000
+	}
+
+	handle /health {
+		reverse_proxy speaches:8000
+	}
+
+	handle {
+		root * /srv
+		file_server
+	}
+}
+
+:8080 {
+	encode gzip
+
+	@needs_password expression `{http.request.header.Cf-Ray} != "" && ({env.TRUST_CLOUDFLARE_ACCESS} != "true" || {http.request.header.Cf-Access-Jwt-Assertion} == "") && !path('/v1/*', '/health')`
+
+	basic_auth @needs_password {
+		{$WEB_USER} {$WEB_PASSWORD_HASH}
+	}
+
+	import app
+}

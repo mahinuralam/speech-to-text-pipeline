@@ -1,0 +1,13 @@
+# Free Cloudflare quick tunnel: a random https://<words>.trycloudflare.com address, no account
+# or domain needed. The address CHANGES every time this container restarts, and Cloudflare
+# offers no uptime guarantee for quick tunnels: fine for trying things out and small groups.
+# Added automatically by ./scripts/stt.sh when QUICK_TUNNEL=true in .env.
+# Visitors must log in with the password from `./scripts/stt.sh set-password`.
+services:
+  quicktunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: stt-quicktunnel
+    restart: unless-stopped
+    depends_on:
+      - web
+    command: ["tunnel", "--no-autoupdate", "--url", "http://web:8080"]

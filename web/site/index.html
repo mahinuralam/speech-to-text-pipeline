@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcribe</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #0f1115; --fg: #e8eaed; --muted: #9aa0a6; --card: #181b21; --border: #2a2f37;
+    --accent: #e5484d; --accent-glow: rgba(229, 72, 77, .55);
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f6f7f9; --fg: #1d1f23; --muted: #5f6368; --card: #ffffff; --border: #e1e3e8; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; justify-content: center;
+  }
+  main { width: 100%; max-width: 720px; padding: 56px 20px 40px; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+  #mic {
+    width: 128px; height: 128px; border-radius: 50%; border: none; cursor: pointer;
+    background: var(--accent); color: #fff; display: grid; place-items: center;
+    box-shadow: 0 8px 28px var(--accent-glow); transition: transform .12s ease;
+  }
+  #mic:hover:not(:disabled) { transform: scale(1.04); }
+  #mic:focus-visible { outline: 3px solid var(--fg); outline-offset: 4px; }
+  #mic:disabled { opacity: .55; cursor: progress; }
+  #mic.recording { animation: pulse 1.4s ease-out infinite; }
+  #mic svg { width: 46px; height: 46px; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 var(--accent-glow); }
+    70% { box-shadow: 0 0 0 26px rgba(229, 72, 77, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(229, 72, 77, 0); }
+  }
+  #status { color: var(--muted); min-height: 1.6em; text-align: center; font-variant-numeric: tabular-nums; }
+  #status.error { color: var(--accent); }
+  .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  .models { display: flex; border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 3px; background: var(--card); }
+  .models button {
+    border: none; background: none; color: var(--muted); cursor: pointer; border-radius: 7px;
+    padding: 6px 14px; font: 600 14px/1.3 inherit; text-align: center; white-space: nowrap;
+  }
+  .models button small { display: block; font-weight: 400; font-size: 12px; }
+  .models button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+  .models button:disabled { cursor: progress; }
+  kbd { border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; }
+  #list { width: 100%; display: flex; flex-direction: column; gap: 12px; margin-top: 8px; }
+  .item { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .item p { margin: 0 0 10px; white-space: pre-wrap; word-wrap: break-word; }
+  .meta { display: flex; justify-content: space-between; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; }
+  .copy {
+    background: none; border: 1px solid var(--border); color: var(--fg); border-radius: 8px;
+    padding: 3px 12px; font-size: 13px; cursor: pointer;
+  }
+  .copy:hover { border-color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <div class="models" role="group" aria-label="Model">
+    <button type="button" data-model="parakeet">Parakeet TDT 0.6B v2<small>English</small></button>
+    <button type="button" data-model="whisper">Whisper large-v3-turbo<small>বাংলা</small></button>
+  </div>
+  <button id="mic" type="button" aria-label="Start recording"></button>
+  <div id="status" role="status" aria-live="polite">Click the mic to start</div>
+  <p class="hint">Click or press <kbd>Space</kbd> to start and stop. The text is copied automatically.</p>
+  <section id="list" aria-label="Transcriptions"></section>
+</main>
+
+<script>
+  // The API key is added by the server (web/Caddyfile).
+  // Whisper's language auto-detection mistakes Bangla for Hindi, so it is always asked for Bangla.
+  const MODELS = {
+    parakeet: { id: "istupakov/parakeet-tdt-0.6b-v2-onnx", label: "Parakeet" },
+    whisper:  { id: "deepdml/faster-whisper-large-v3-turbo-ct2", label: "Whisper", language: "bn" },
+  };
+  let current = MODELS[localStorage.getItem("model")] ? localStorage.getItem("model") : "parakeet";
+  const modelButtons = document.querySelectorAll(".models button");
+  function selectModel(key) {
+    current = key;
+    localStorage.setItem("model", key);
+    modelButtons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.model === key)));
+  }
+  // blur after a click so Space keeps starting/stopping the recording
+  modelButtons.forEach((b) => b.addEventListener("click", () => { selectModel(b.dataset.model); b.blur(); }));
+  selectModel(current);
+  const MIC_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>';
+  const STOP_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+
+  const mic = document.getElementById("mic");
+  const statusEl = document.getElementById("status");
+  const list = document.getElementById("list");
+  mic.innerHTML = MIC_ICON;
+
+  let recorder = null, stream = null, chunks = [], startedAt = 0, timer = null;
+
+  function setStatus(text, isError = false) {
+    statusEl.textContent = text;
+    statusEl.classList.toggle("error", isError);
+  }
+  function fmt(ms) {
+    const s = Math.round(ms / 1000);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  async function start() {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (err) {
+      setStatus("Microphone blocked. Allow it from the icon in the address bar, then try again.", true);
+      return;
+    }
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    recorder.onstop = finish;
+    recorder.start();
+    startedAt = Date.now();
+    mic.classList.add("recording");
+    mic.innerHTML = STOP_ICON;
+    mic.setAttribute("aria-label", "Stop recording");
+    setStatus("Recording 0:00");
+    timer = setInterval(() => setStatus(`Recording ${fmt(Date.now() - startedAt)}`), 250);
+  }
+
+  function stop() {
+    clearInterval(timer);
+    recorder.stop();
+    stream.getTracks().forEach((t) => t.stop());
+    mic.classList.remove("recording");
+    mic.innerHTML = MIC_ICON;
+    mic.setAttribute("aria-label", "Start recording");
+  }
+
+  async function finish() {
+    const durationMs = Date.now() - startedAt;
+    if (durationMs < 400) { setStatus("Too short. Click, speak, then click again."); return; }
+    mic.disabled = true;
+    modelButtons.forEach((b) => (b.disabled = true));
+    const model = MODELS[current];
+    setStatus(`Transcribing with ${model.label}…`);
+    try {
+      const wav = await toWav16k(new Blob(chunks, { type: recorder.mimeType }));
+      const t0 = performance.now();
+      const text = await transcribe(wav, model);
+      const took = ((performance.now() - t0) / 1000).toFixed(1);
+      addResult(text || "(no speech detected)", `${model.label} · ${fmt(durationMs)} of audio · ${took} s`, Boolean(text));
+      setStatus("Done. Click the mic to record again");
+    } catch (err) {
+      setStatus(`Error: ${err.message}`, true);
+    } finally {
+      mic.disabled = false;
+      modelButtons.forEach((b) => (b.disabled = false));
+      mic.focus();
+    }
+  }
+
+  async function transcribe(wavBlob, model) {
+    const form = new FormData();
+    form.append("file", wavBlob, "recording.wav");
+    form.append("model", model.id);
+    if (model.language) form.append("language", model.language);
+    form.append("response_format", "json");
+    const res = await fetch("/api/transcribe", { method: "POST", body: form });
+    if (!res.ok) throw new Error(`server returned ${res.status} ${(await res.text()).slice(0, 160)}`);
+    const data = await res.json();
+    const text = (data.text || "").trim();
+    // On silence or noise Whisper can return a string of lone vowel signs (e.g. "াাাা").
+    // Anything without a single letter or digit counts as no speech.
+    return /[\p{L}\p{N}]/u.test(text) ? text : "";
+  }
+
+  // Browsers record webm/opus (Chrome) or mp4/aac (Safari); convert to 16 kHz mono WAV,
+  // which the server always accepts.
+  async function toWav16k(blob) {
+    const ctx = new AudioContext();
+    const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+    await ctx.close();
+    const rate = 16000;
+    const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+    const src = offline.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offline.destination);
+    src.start();
+    const rendered = await offline.startRendering();
+    return encodeWav(rendered.getChannelData(0), rate);
+  }
+
+  function encodeWav(samples, rate) {
+    const buffer = new ArrayBuffer(44 + samples.length * 2);
+    const v = new DataView(buffer);
+    const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + samples.length * 2, true); str(8, "WAVE");
+    str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    str(36, "data"); v.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  async function copy(text, button) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (button) { button.textContent = "Copied"; setTimeout(() => (button.textContent = "Copy"), 1500); }
+      return true;
+    } catch { return false; }
+  }
+
+  function addResult(text, meta, canCopy) {
+    const item = document.createElement("article");
+    item.className = "item";
+    const p = document.createElement("p");
+    p.textContent = text;
+    const row = document.createElement("div");
+    row.className = "meta";
+    const info = document.createElement("span");
+    info.textContent = meta;
+    row.append(info);
+    if (canCopy) {
+      const btn = document.createElement("button");
+      btn.className = "copy";
+      btn.type = "button";
+      btn.textContent = "Copy";
+      btn.addEventListener("click", () => copy(text, btn));
+      row.append(btn);
+      copy(text, btn);
+    }
+    item.append(p, row);
+    list.prepend(item);
+  }
+
+  function toggle() {
+    if (mic.disabled) return;
+    if (recorder && recorder.state === "recording") stop(); else start();
+  }
+  mic.addEventListener("click", toggle);
+  document.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && !e.repeat && e.target === document.body) { e.preventDefault(); toggle(); }
+  });
+
+  if (!navigator.mediaDevices || !window.MediaRecorder) {
+    mic.disabled = true;
+    setStatus("This browser can't record audio here. Open the page at http://127.0.0.1:8100 in Chrome or Safari.", true);
+  }
+</script>
+</body>
+</html>

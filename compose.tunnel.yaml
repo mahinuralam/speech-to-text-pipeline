@@ -1,0 +1,15 @@
+# Cloudflare Tunnel: public HTTPS address without opening any port on the server.
+# Added automatically by ./scripts/stt.sh when CLOUDFLARE_TUNNEL_TOKEN is set in .env.
+# The tunnel's public hostname must point to http://web:8080 (see docs/cloudflare-tunnel.md),
+# and a Cloudflare Access application must protect it, or the page is open to everyone.
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: stt-cloudflared
+    restart: unless-stopped
+    depends_on:
+      - web
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      # Read from the environment so the token never shows up in `ps` output.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}

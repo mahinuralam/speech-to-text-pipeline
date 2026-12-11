@@ -1,0 +1,50 @@
+# Self-hosted English speech-to-text: Speaches + NVIDIA Parakeet TDT 0.6B v2.
+# Do not run this file directly with `docker compose`; use `./scripts/stt.sh up`,
+# which adds compose.gpu.yaml when USE_GPU=true in .env.
+name: stt
+
+services:
+  # The model server. Not published on any host port: only the `web` service talks to it.
+  speaches:
+    image: ${SPEACHES_IMAGE:-ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu}
+    container_name: speaches
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENABLE_UI: "false"   # Speaches' own multi-tab UI is replaced by web/site/index.html
+    volumes:
+      - hf-hub-cache:/home/ubuntu/.cache/huggingface/hub
+    healthcheck:
+      # /health requires the API key when API_KEY is set ($$ = expanded inside the container).
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null -H \"Authorization: Bearer $${API_KEY}\" http://127.0.0.1:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+
+  # Front door: the one-button transcribe page + the API, on one port.
+  web:
+    image: caddy:2-alpine
+    container_name: stt-web
+    restart: unless-stopped
+    depends_on:
+      speaches:
+        condition: service_healthy
+    environment:
+      API_KEY: ${API_KEY}
+      # Login for visitors coming through Cloudflare (set with ./scripts/stt.sh set-password).
+      WEB_USER: ${WEB_USER:-stt}
+      # Default = hash of a random, discarded password: Cloudflare visitors are locked out
+      # until you set one. ($$ = a literal $ in compose files.)
+      WEB_PASSWORD_HASH: ${WEB_PASSWORD_HASH:-$$2a$$14$$CSLQ3bzK/5gf.MpxRfy.jOofxpsqg1X7SP9BPHeDa2ceAmOmmGjRu}
+      TRUST_CLOUDFLARE_ACCESS: ${TRUST_CLOUDFLARE_ACCESS:-false}
+    ports:
+      # Listens only on BIND_ADDRESS (127.0.0.1 on server 045, reached through the SSH tunnel).
+      # Never set this to 0.0.0.0 on a server with a public IP: the page has no login.
+      - "${BIND_ADDRESS:-127.0.0.1}:${HOST_PORT:-8100}:8080"
+    volumes:
+      - ./web/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web/site:/srv:ro
+
+volumes:
+  hf-hub-cache:
